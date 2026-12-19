@@ -126,21 +126,21 @@ async function snap(){
 
 const b64=blob=>new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(String(r.result).split(',')[1]);r.onerror=rej;r.readAsDataURL(blob)});
 async function upload(){
- const btn=P('#up');btn.disabled=true;let ok=0,unsure=0;const fail=[];
+ const btn=P('#up');btn.disabled=true;let ok=0,unsure=0,lastErr='';const fail=[];
  for(const [i,s] of shots.entries()){
   st(`上傳中 ${i+1}/${shots.length}…`);
   const body=JSON.stringify({k:KEY,target,type:'image/jpeg',n:i+1,data:await b64(s.blob)});
   try{
    const r=await fetch(URL_,{method:'POST',body,redirect:'follow'});
-   const j=await r.json().catch(()=>null);
-   if(j?.ok)ok++;else fail.push(i);
+   const t=await r.text();let j=null;try{j=JSON.parse(t)}catch{}
+   if(j?.ok)ok++;else{fail.push(i);lastErr=j?.error?('Apps Script 回報：'+j.error):(/授權|authoriz/i.test(t)?'Apps Script 需要授權：請在 script.google.com 執行一次 setup 並允許權限。':/登入|sign in/i.test(t)?'Apps Script 要求登入：部署的「誰可以存取」要選「所有人」。':`Apps Script 回應異常（HTTP ${r.status}）：`+t.replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim().slice(0,120))}
   }catch{
    try{await fetch(URL_,{method:'POST',body,mode:'no-cors'});unsure++}catch{fail.push(i)}
   }
  }
  const keep=shots.filter((_,i)=>fail.includes(i));shots.filter((_,i)=>!fail.includes(i)).forEach(s=>URL.revokeObjectURL(s.url));shots=keep;render();
  const label=target==='case'?'Case Log':'刀表';
- if(fail.length)st(`${ok+unsure} 張已上傳，${fail.length} 張失敗，留著可以再按一次上傳。`,'bad');
+ if(fail.length)st(`${ok+unsure} 張已上傳，${fail.length} 張失敗。${lastErr}`,'bad');
  else st(`${ok+unsure} 張已送到工作台（${label}）。`,'ok');
 }
 }
