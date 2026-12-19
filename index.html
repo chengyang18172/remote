@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>工作台遙控器</title>
+<style>
+:root{--bg:#fff;--ink:#111;--mute:#5d5d58;--plane:#d8d8d4;--soft:#f1f1ee;--y:#ffe600;--ok:#11734b;--bad:#b3261e}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Noto Sans TC","Microsoft JhengHei",sans-serif}
+button{font:inherit;min-height:44px;padding:0 14px;border:1.5px solid var(--ink);background:var(--bg);color:var(--ink);border-radius:2px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+button:disabled{opacity:.4;cursor:not-allowed}
+button.pri{background:var(--ink);color:var(--bg)}
+button.cap{background:var(--y);color:#111;font-weight:700;font-size:20px;min-height:84px;width:100%}
+:focus-visible{outline:3px solid var(--y);outline-offset:2px}
+.page{max-width:560px;margin:0 auto;padding:32px 16px}
+h1{font-size:30px;line-height:1.1;margin:0 0 8px}
+p{margin:0 0 10px}
+.mute{color:var(--mute)}.s{font-size:13px}
+.msg{padding:10px 12px;background:var(--soft);border-left:4px solid var(--plane);margin:12px 0;font-size:14px}
+.msg.ok{border-color:var(--ok)}.msg.bad{border-color:var(--bad)}
+ol{padding-left:20px}
+/* panel (lives in the floating window) */
+#panel{display:flex;flex-direction:column;gap:8px;padding:10px;height:100vh;min-height:300px}
+#panel .bar{display:flex;justify-content:space-between;align-items:center;font-weight:700;font-size:13px}
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:4px}
+.seg button{min-height:34px;font-size:13px;padding:0 6px}
+.seg button.on{background:var(--ink);color:var(--bg)}
+.thumbs{display:flex;gap:4px;flex-wrap:wrap;flex:1;align-content:flex-start;overflow:auto}
+.thumbs img{width:58px;height:40px;object-fit:cover;border:1px solid var(--plane)}
+.status{font-size:12px;color:var(--mute);min-height:18px}
+.row{display:grid;grid-template-columns:1fr auto;gap:4px}
+</style>
+</head>
+<body>
+<div class="page" id="home">
+ <h1>工作台遙控器</h1>
+ <p class="mute">開一個永遠在最上層的小視窗，點一下就截下目前畫面，最後一鍵上傳到工作台收件匣。</p>
+ <div id="homeMsg"></div>
+ <button class="pri" id="open" style="margin-top:8px">開啟遙控器</button>
+ <ol class="s mute" style="margin-top:18px">
+  <li>按「開啟遙控器」，會出現一個浮動小視窗。</li>
+  <li>在小視窗按「分享螢幕」，選「整個螢幕」再按分享（每次開啟只需要一次）。</li>
+  <li>切到病歷或刀表，按黃色「截圖」。可以連續截很多張。</li>
+  <li>選 Case Log 或刀表，按「上傳」。回到工作台就會看到截圖。</li>
+ </ol>
+ <p class="s mute">需要電腦版 Chrome 或 Edge。截圖會暫存在你的 Google Drive「工作台收件匣」資料夾，3 天後自動刪除。</p>
+</div>
+
+<template id="tpl">
+ <div id="panel">
+  <div class="bar"><span>工作台遙控器</span><span id="cnt">0 張</span></div>
+  <button class="pri" id="share">分享螢幕</button>
+  <button class="cap" id="snap" hidden>截圖</button>
+  <div class="seg"><button id="tCase" class="on">Case Log</button><button id="tOr">刀表</button></div>
+  <div class="thumbs" id="thumbs"></div>
+  <div class="status" id="st"></div>
+  <div class="row"><button class="pri" id="up" disabled>上傳</button><button id="clr" disabled title="清除尚未上傳的截圖">清除</button></div>
+ </div>
+</template>
+
+<video id="vid" muted playsinline style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none"></video>
+
+<script>
+{
+const $=s=>document.querySelector(s);
+/* settings come from the link: #u=<Apps Script URL>&k=<key>, remembered on this computer */
+const h=new URLSearchParams(location.hash.slice(1));
+const load=k=>{try{return localStorage.getItem(k)||''}catch{return ''}};
+const save=(k,v)=>{try{localStorage.setItem(k,v)}catch{}};
+let URL_=h.get('u')||load('rm-u'),KEY=h.get('k')||load('rm-k');
+if(h.get('u'))save('rm-u',h.get('u'));if(h.get('k'))save('rm-k',h.get('k'));
+const homeMsg=(t,c='')=>{$('#homeMsg').innerHTML=t?`<div class="msg ${c}">${t}</div>`:''};
+if(!URL_||!KEY)homeMsg('這個連結少了設定。請用工作台給你的完整網址（含 # 後面那段）打開。','bad');
+if(!('documentPictureInPicture' in window))homeMsg('這個瀏覽器不支援浮動視窗，請用電腦版 Chrome 或 Edge（116 版以上）。','bad');
+
+let pip=null,stream=null,shots=[],target=load('rm-t')||'case';
+const P=s=>pip?.document.querySelector(s);
+const st=(t,c)=>{const e=P('#st');if(e){e.textContent=t;e.style.color=c==='bad'?'var(--bad)':c==='ok'?'var(--ok)':''}};
+
+function render(){
+ if(!pip)return;
+ P('#cnt').textContent=`${shots.length} 張`;
+ P('#thumbs').replaceChildren(...shots.map(s=>{const i=pip.document.createElement('img');i.src=s.url;i.alt='';return i}));
+ P('#up').disabled=!shots.length;P('#clr').disabled=!shots.length;
+ P('#tCase').classList.toggle('on',target==='case');P('#tOr').classList.toggle('on',target==='or');
+ const live=!!stream;P('#share').hidden=live;P('#snap').hidden=!live;
+}
+
+$('#open').onclick=async()=>{
+ if(!URL_||!KEY)return;
+ if(pip){pip.focus();return}
+ try{
+  pip=await documentPictureInPicture.requestWindow({width:240,height:360});
+ }catch(e){homeMsg('無法開啟浮動視窗：'+e.message,'bad');return}
+ for(const s of document.querySelectorAll('style'))pip.document.head.append(s.cloneNode(true));
+ pip.document.body.append($('#tpl').content.cloneNode(true));
+ pip.document.title='工作台遙控器';
+ P('#share').onclick=share;P('#snap').onclick=snap;P('#up').onclick=upload;
+ P('#clr').onclick=()=>{shots.forEach(s=>URL.revokeObjectURL(s.url));shots=[];render();st('')};
+ P('#tCase').onclick=()=>{target='case';save('rm-t',target);render()};
+ P('#tOr').onclick=()=>{target='or';save('rm-t',target);render()};
+ pip.addEventListener('pagehide',()=>{pip=null;stopStream();$('#open').textContent='開啟遙控器'});
+ $('#open').textContent='遙控器已開啟';
+ render();st('先按「分享螢幕」，選整個螢幕。');
+};
+
+async function share(){
+ try{
+  stream=await navigator.mediaDevices.getDisplayMedia({video:{displaySurface:'monitor',frameRate:5},audio:false,selfBrowserSurface:'include',surfaceSwitching:'exclude',monitorTypeSurfaces:'include'});
+  const v=$('#vid');v.srcObject=stream;await v.play();
+  stream.getVideoTracks()[0].addEventListener('ended',()=>{stopStream();st('螢幕分享已停止，要截圖請再按「分享螢幕」。')});
+  render();st('準備好了，切到要截的畫面按「截圖」。','ok');
+ }catch(e){stream=null;render();st(e.name==='NotAllowedError'?'你取消了分享，或醫院電腦不允許螢幕分享。':'無法分享螢幕：'+e.message,'bad')}
+}
+function stopStream(){stream?.getTracks().forEach(t=>t.stop());stream=null;$('#vid').srcObject=null;render()}
+
+async function snap(){
+ const v=$('#vid');if(!stream||!v.videoWidth){st('畫面還沒準備好，稍等一秒再按。','bad');return}
+ const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;
+ c.getContext('2d').drawImage(v,0,0);
+ const blob=await new Promise(r=>c.toBlob(r,'image/jpeg',0.88));
+ shots.push({blob,url:URL.createObjectURL(blob)});render();st(`已截 ${shots.length} 張`,'ok');
+}
+
+const b64=blob=>new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(String(r.result).split(',')[1]);r.onerror=rej;r.readAsDataURL(blob)});
+async function upload(){
+ const btn=P('#up');btn.disabled=true;let ok=0,unsure=0;const fail=[];
+ for(const [i,s] of shots.entries()){
+  st(`上傳中 ${i+1}/${shots.length}…`);
+  const body=JSON.stringify({k:KEY,target,type:'image/jpeg',n:i+1,data:await b64(s.blob)});
+  try{
+   const r=await fetch(URL_,{method:'POST',body,redirect:'follow'});
+   const j=await r.json().catch(()=>null);
+   if(j?.ok)ok++;else fail.push(i);
+  }catch{
+   try{await fetch(URL_,{method:'POST',body,mode:'no-cors'});unsure++}catch{fail.push(i)}
+  }
+ }
+ const keep=shots.filter((_,i)=>fail.includes(i));shots.filter((_,i)=>!fail.includes(i)).forEach(s=>URL.revokeObjectURL(s.url));shots=keep;render();
+ const label=target==='case'?'Case Log':'刀表';
+ if(fail.length)st(`${ok+unsure} 張已上傳，${fail.length} 張失敗，留著可以再按一次上傳。`,'bad');
+ else st(`${ok+unsure} 張已送到工作台（${label}）。`,'ok');
+}
+}
+</script>
+</body>
+</html>
